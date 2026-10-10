@@ -298,7 +298,9 @@ describe("state lease group admission", () => {
     const context = sourceContext();
     const first = fixture(context);
     const second = fixture(context, "target");
-    const beforeCommit = vi.fn();
+    const callbacks: string[] = [];
+    const beforeTransaction = vi.fn(() => callbacks.push("prepare"));
+    const beforeCommit = vi.fn(() => callbacks.push("commit"));
     await withOpenClawStateLeasesWorkerAdmission(
       [first.lease, second.lease],
       context,
@@ -308,13 +310,16 @@ describe("state lease group admission", () => {
         // Schema and domain commands share their retained actor, not a grant port or stage.
         for (let index = 0; index < 2; index += 1) {
           const current = job(scope.createAdmission);
-          expect(current.request("transaction", facts(scope.identities))).toBe(1);
+          if (index === 0) {
+            expect(current.request("transaction", facts(scope.identities))).toBe(1);
+          }
           expect(current.request("commit", facts(scope.identities))).toBe(1);
-          expect(current.request("commit", facts(scope.identities))).toBe(2);
         }
       },
-      { assertCurrent() {}, beforeCommit },
+      { assertCurrent() {}, beforeTransaction, beforeCommit },
     );
+    expect(callbacks).toEqual(["prepare", "commit", "prepare", "commit"]);
+    expect(beforeTransaction).toHaveBeenCalledTimes(2);
     expect(beforeCommit).toHaveBeenCalledTimes(2);
     const firstJob = expectDefined(jobs[0], "schema job");
     const secondJob = expectDefined(jobs[1], "domain job");
@@ -329,51 +334,39 @@ describe("state lease group admission", () => {
     expect(second.owner.canRelease()).toBe(true);
   });
 
-  it.each([
-    "missing",
-    "extra",
-    "reordered",
-    "wrong-owner",
-    "expired",
-    "transaction",
-    "commit",
-  ] as const)("refuses invalid %s grant requests", async (kind) => {
-    const context = sourceContext();
-    const members = [fixture(context), fixture(context, "target")];
-    await withOpenClawStateLeasesWorkerAdmission(
-      members.map(({ lease }) => lease),
-      context,
-      async (scope) => {
-        const current = job(scope.createAdmission);
-        const held = facts(scope.identities);
-        if (kind === "missing") {
-          held.pop();
-        }
-        if (kind === "extra") {
-          held.push(expectDefined(held[0], "first lease facts"));
-        }
-        if (kind === "reordered") {
-          held.reverse();
-        }
-        if (kind === "wrong-owner") {
-          expectDefined(held[1], "second lease facts").identity.owner = "unrelated";
-        }
-        if (kind === "expired") {
-          expectDefined(held[1], "second lease facts").expiresAt = Date.now();
-        }
-        if (kind === "transaction") {
-          expect(current.request("transaction", held)).toBe(1);
-        }
-        expect(current.request(kind === "commit" ? "commit" : "transaction", held)).toBe(2);
-        expect(current.admission.failure).toMatchObject({ code: "OPENCLAW_STATE_LEASE_LOST" });
-        current.settled.resolve(
-          kind === "transaction" || kind === "commit"
-            ? { kind: "completed" }
-            : { kind: "not-entered", error: current.admission.failure },
-        );
-      },
-    );
-  });
+  it.each(["missing", "extra", "reordered", "wrong-owner", "expired"] as const)(
+    "refuses invalid %s grant requests",
+    async (kind) => {
+      const context = sourceContext();
+      const members = [fixture(context), fixture(context, "target")];
+      await withOpenClawStateLeasesWorkerAdmission(
+        members.map(({ lease }) => lease),
+        context,
+        async (scope) => {
+          const current = job(scope.createAdmission);
+          const held = facts(scope.identities);
+          if (kind === "missing") {
+            held.pop();
+          }
+          if (kind === "extra") {
+            held.push(expectDefined(held[0], "first lease facts"));
+          }
+          if (kind === "reordered") {
+            held.reverse();
+          }
+          if (kind === "wrong-owner") {
+            expectDefined(held[1], "second lease facts").identity.owner = "unrelated";
+          }
+          if (kind === "expired") {
+            expectDefined(held[1], "second lease facts").expiresAt = Date.now();
+          }
+          expect(current.request("transaction", held)).toBe(2);
+          expect(current.admission.failure).toMatchObject({ code: "OPENCLAW_STATE_LEASE_LOST" });
+          current.settled.resolve({ kind: "not-entered", error: current.admission.failure });
+        },
+      );
+    },
+  );
 
   it.each([
     "empty",

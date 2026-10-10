@@ -26,7 +26,7 @@ export type OpenClawStateLeaseWorkerPurpose = "write" | "acquire" | "verify" | "
 export type OpenClawStateLeaseWorkerAuthority = {
   signal?: AbortSignal;
   assertCurrent(this: void): void;
-  /** Live authority for the first transaction grant, separate from transport preparation. */
+  /** Live authority for the first write grant, separate from transport preparation. */
   beforeTransaction?(this: void): void;
   beforeCommit?(this: void): void;
 };
@@ -141,7 +141,7 @@ function createLeaseAdmissionFactory(
         scope.settleNative(retained.settled, outcome);
       }
     });
-    let writeStage: "waiting" | "transaction" | "commit" = "waiting";
+    let prepareTransaction = options.beforeTransaction;
     let lifecycleStage: "transaction" | "commit" | "settled" = "transaction";
     const lifecycleWrite = purpose === "acquire" || purpose === "renew" || purpose === "release";
     const expiryRequired = purpose === "write" || purpose === "verify" || purpose === "renew";
@@ -158,10 +158,7 @@ function createLeaseAdmissionFactory(
               : `state-lease-${purpose}`;
           if (
             (purpose === "write"
-              ? writeStage === "commit" ||
-                (options.plural && request.stage === "transaction" && writeStage !== "waiting") ||
-                (request.stage !== "transaction" &&
-                  !(request.stage === "commit" && writeStage === "transaction"))
+              ? request.stage !== "transaction" && request.stage !== "commit"
               : lifecycleWrite
                 ? request.stage !== lifecycleStage
                 : request.stage !== "transaction") ||
@@ -191,29 +188,20 @@ function createLeaseAdmissionFactory(
             }
           };
           assertFacts();
-          if (
-            purpose === "write" &&
-            request.stage === "transaction" &&
-            writeStage === "waiting" &&
-            options.beforeTransaction
-          ) {
-            assertSynchronousAuthority(options.beforeTransaction);
+          if (purpose === "write" && prepareTransaction) {
+            assertSynchronousAuthority(prepareTransaction);
+            prepareTransaction = undefined;
             assertCurrent();
             assertFacts();
           }
           if (purpose === "write" && request.stage === "commit") {
-            writeStage = "commit";
             assertSynchronousAuthority(beforeCommit);
             assertCurrent();
             // Synchronous host work can consume the worker's remaining lease lifetime.
             assertFacts();
           }
-          if (grant()) {
-            if (lifecycleWrite) {
-              lifecycleStage = lifecycleStage === "transaction" ? "commit" : "settled";
-            } else if (purpose === "write" && request.stage === "transaction") {
-              writeStage = "transaction";
-            }
+          if (grant() && lifecycleWrite) {
+            lifecycleStage = lifecycleStage === "transaction" ? "commit" : "settled";
           }
         },
         options.expiryObservation &&
