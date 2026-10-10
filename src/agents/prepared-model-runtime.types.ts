@@ -183,8 +183,6 @@ export type PreparedModelRuntimeLeaseOptions = {
 };
 
 export type PreparedModelRuntimePublicationOptions = {
-  force?: boolean;
-  provenance?: PreparedModelRuntimeOwner["provenance"];
   catalogMode?: PreparedModelRuntimeCatalogMode;
 };
 
