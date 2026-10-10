@@ -16,7 +16,6 @@ import {
 } from "./client-runtime.js";
 import { CodexAppServerClient, CodexAppServerRpcError } from "./client.js";
 import { createFakeCodexAppServerClient } from "./codex-app-server.test-fixtures.js";
-import { acquireCodexNativeConfigFence } from "./native-config-fence.js";
 import { resolveCodexNativeSkillIsolation } from "./native-skill-isolation.js";
 import type {
   CodexDynamicToolFunctionSpec,
@@ -43,7 +42,6 @@ import { retireCodexAppServerSessionGeneration } from "./session-retirement.js";
 import {
   getLeasedSharedCodexAppServerClient,
   releaseLeasedSharedCodexAppServerClient,
-  resolveCodexNativeConfigFenceKey,
   retainSharedCodexAppServerClientIfCurrent,
   retireSharedCodexAppServerClientIfCurrent,
 } from "./shared-client.js";
@@ -454,7 +452,6 @@ async function createManualResumeFixture(
       initialize: async () => undefined,
       // This fake closes and exits together; notify the pool's physical-client registry too.
       addTransportExitHandler: client.addCloseHandler.bind(client),
-      setThreadSessionRequestGuard: () => undefined,
       close: () => harness.close(),
     });
   }
@@ -1229,66 +1226,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
     },
   );
 
-  it.each(["reader", "retired"] as const)(
-    "checks physical ownership after a %s interleaves behind the native config fence",
-    async (interleaving) => {
-      const fixture = await createManualResumeFixture({ wireClient: true });
-      const before = await readCodexAppServerBinding(fixture.sessionFile);
-      const fenceKey = resolveCodexNativeConfigFenceKey({ client: fixture.client });
-      expect(fenceKey).toBeTypeOf("string");
-      const releaseFence = await acquireCodexNativeConfigFence(fenceKey!);
-      const guardEntered = createDeferred<void>();
-      const abort = new AbortController();
-      fixture.client.setThreadSessionRequestGuard(async (options) => {
-        guardEntered.resolve();
-        return await acquireCodexNativeConfigFence(fenceKey!, options);
-      });
-      const starting = fixture.start({ signal: abort.signal });
-      const settled = starting.then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-      try {
-        await Promise.race([
-          guardEntered.promise,
-          settled.then(() => {
-            throw new Error("manual resume settled before reaching its native config fence");
-          }),
-        ]);
-        const releaseSibling = retainSharedCodexAppServerClientIfCurrent(fixture.client);
-        expect(releaseSibling).toBeTypeOf("function");
-        releaseSibling?.();
-        if (interleaving === "retired") {
-          retireSharedCodexAppServerClientIfCurrent(fixture.client);
-        }
-        releaseFence();
-
-        if (interleaving === "retired") {
-          await expect(starting).rejects.toThrow("connection changed");
-          expect(await readCodexAppServerBinding(fixture.sessionFile)).toEqual(before);
-        } else {
-          await expect(starting).resolves.toMatchObject({ threadId: fixture.threadId });
-          expect(
-            (await readCodexAppServerBinding(fixture.sessionFile))?.pendingResumeConfiguration,
-          ).toBeUndefined();
-        }
-        expect(fixture.client.getCloseError()).toBeUndefined();
-        expect(
-          fixture
-            .wire!.writes.map((message) => (JSON.parse(message) as RpcRequest).method)
-            .filter((method) => method === "thread/resume"),
-        ).toEqual(
-          interleaving === "retired" ? ["thread/resume"] : ["thread/resume", "thread/resume"],
-        );
-      } finally {
-        abort.abort();
-        releaseFence();
-        await settled;
-        fixture.close();
-      }
-    },
-  );
-
   it.each(["attach", "release", "reset"] as const)(
     "queues same-thread %s behind ordinary preparation without blocking siblings",
     async (operation) => {
@@ -1297,10 +1234,13 @@ describe("Codex app-server thread lifecycle bindings", () => {
       fixture.wire!.writes.length = 0;
       const entered = createDeferred<void>();
       const proceed = createDeferred<void>();
-      fixture.client.setThreadSessionRequestGuard(async () => {
-        entered.resolve();
-        await proceed.promise;
-        return () => {};
+      const respond = fixture.request.getMockImplementation()!;
+      fixture.request.mockImplementation(async (method) => {
+        if (method === "thread/resume") {
+          entered.resolve();
+          await proceed.promise;
+        }
+        return respond(method);
       });
       const starting = fixture.start();
       const settledStart = Promise.allSettled([starting]);
@@ -1309,7 +1249,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
         await Promise.race([
           entered.promise,
           settledStart.then(() => {
-            throw new Error("resume failed before its write fence");
+            throw new Error("resume failed before its response was held");
           }),
         ]);
         mutation =
