@@ -95,10 +95,7 @@ async function hydrateFromStoreOnce(): Promise<void> {
       const counter = await openReplyCacheCounterStore().lookup(IMESSAGE_REPLY_CACHE_COUNTER_KEY);
       hydrateCounter(counter);
       const entries = await openReplyCacheStore().entries();
-      // A legacy host callback can finish synchronous hydration while this read waits.
-      if (!hydrated) {
-        hydrateRows(entries.map(({ value }) => value));
-      }
+      hydrateRows(entries.map(({ value }) => value));
     } catch (err) {
       reportPersistenceFailure("read", err);
     } finally {
