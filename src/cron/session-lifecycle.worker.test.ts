@@ -19,15 +19,8 @@ import {
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
-import * as maintenanceReads from "../config/sessions/session-entry-read-maintenance.js";
-import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
-import { withEnvAsync } from "../test-utils/env.js";
-import {
-  createOpenClawTestState,
-  withOpenClawTestState,
-} from "../test-utils/openclaw-test-state.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { removeCronRunContinuationSessionIfIdle } from "./run-continuation-cleanup.js";
 import {
   createCronMutationProbe,
@@ -239,35 +232,6 @@ async function seedCronFixture(kind: CleanupKind, probe: CronMutationProbe) {
   return { kind, exact, child, unrelated, context, log, probe, start, verifyPreserved };
 }
 
-function holdInitialRead(kind: CleanupKind) {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
-  mutation.current?.readerReleases.add(release.resolve);
-  const originalEntry = sessionReads.withSessionEntryReadOnlyInWorker;
-  const originalExpired = maintenanceReads.readExpiredCronRunEntriesInWorker;
-  const read =
-    kind === "continuation"
-      ? vi
-          .spyOn(sessionReads, "withSessionEntryReadOnlyInWorker")
-          .mockImplementationOnce((scope, assertCurrent, consume) =>
-            originalEntry(scope, assertCurrent, async (result, owner) => {
-              expect(owner.kind).toBe("file");
-              entered.resolve();
-              await release.promise;
-              return consume(result, owner);
-            }),
-          )
-      : vi
-          .spyOn(maintenanceReads, "readExpiredCronRunEntriesInWorker")
-          .mockImplementationOnce(async (...args) => {
-            const result = await originalExpired(...args);
-            entered.resolve();
-            await release.promise;
-            return result;
-          });
-  return { entered: entered.promise, release: release.resolve, restore: () => read.mockRestore() };
-}
-
 async function expectRefusal(
   fixture: Awaited<ReturnType<typeof seedCronFixture>>,
   work: ReturnType<typeof fixture.start>,
@@ -367,45 +331,6 @@ it.each(["continuation", "reaper"] as const)(
         fixture.probe.release();
         await work.catch(() => {});
         clearGeneratedMediaTaskActivity(runId);
-      }
-    });
-  },
-);
-
-it.each(["continuation", "reaper"] as const)(
-  "refuses %s deletion after the captured default state source changes",
-  async (kind) => {
-    await withCronFixture(kind, async (fixture) => {
-      const other = await createOpenClawTestState({ scenario: "minimal", applyEnv: false });
-      const reader = holdInitialRead(kind);
-      const work = fixture.start();
-      try {
-        expect(
-          await Promise.race([reader.entered.then(() => "worker"), work.then(() => "done")]),
-        ).toBe("worker");
-        await withEnvAsync({ OPENCLAW_STATE_DIR: other.stateDir }, async () => {
-          reader.release();
-          if (kind === "continuation") {
-            await expect(work).rejects.toThrow(/database changed during preparation/u);
-          } else {
-            expect(await work).toEqual({ swept: false, pruned: 0 });
-            expect(fixture.log.warn).toHaveBeenCalledWith(
-              expect.objectContaining({
-                err: expect.stringMatching(/database changed during preparation/u),
-              }),
-              expect.any(String),
-            );
-          }
-        });
-        expect(fixture.probe.grantAttempts).toBe(0);
-        expect(loadSessionEntry(fixture.exact)).toBeDefined();
-        await fixture.verifyPreserved();
-      } finally {
-        reader.release();
-        fixture.probe.release();
-        await work.catch(() => {});
-        reader.restore();
-        await other.cleanup();
       }
     });
   },

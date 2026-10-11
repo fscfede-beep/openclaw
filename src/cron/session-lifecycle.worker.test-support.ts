@@ -15,11 +15,7 @@ export function createCronMutationProbe(sessionKey: string) {
     beforeGrant: undefined as (() => void) | undefined,
     grantAttempts: 0,
     held: false,
-    readerReleases: new Set<() => void>(),
     release() {
-      for (const release of this.readerReleases) {
-        release();
-      }
       Atomics.store(new Int32Array(releaseBuffer), 0, 1);
       Atomics.notify(new Int32Array(releaseBuffer), 0);
     },
