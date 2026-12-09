@@ -4,7 +4,8 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 node_toolchain_root="$HOME/.local/share/openclaw-orb/node"
 node_bin="$node_toolchain_root/current/bin"
-profile_marker="# OpenClaw orb toolchain"
+pnpm_bin="$HOME/.local/share/openclaw-orb/pnpm/bin"
+profile_marker="# OpenClaw orb toolchain with private pnpm shims"
 
 cd "$repo_root"
 
@@ -66,7 +67,11 @@ install_pnpm() {
     echo "[orb setup] Node toolchain does not include Corepack; remove $node_toolchain_root and rerun setup" >&2
     return 1
   fi
-  "$node_bin/corepack" enable --install-directory "$node_bin"
+  # The selected Node can live in a read-only system directory.
+  mkdir -p "$pnpm_bin"
+  "$node_bin/corepack" enable --install-directory "$pnpm_bin" pnpm
+  export PATH="$pnpm_bin:$PATH"
+  hash -r
 
   local attempt
   for attempt in 1 2 3; do
@@ -90,7 +95,8 @@ install_pnpm() {
 }
 
 install_dependencies() {
-  CI=true pnpm install \
+  # Native postinstalls can fetch release assets through a managed TLS proxy.
+  NODE_USE_SYSTEM_CA="${NODE_USE_SYSTEM_CA:-1}" CI=true pnpm install \
     --frozen-lockfile \
     --prefer-offline \
     --ignore-scripts=false \
@@ -109,7 +115,7 @@ configure_login_shell() {
 
 $profile_marker
 if [[ "\${PWD}" == "$repo_root" || "\${PWD}" == "$repo_root/"* ]]; then
-  export PATH="$node_bin:\${PATH}"
+  export PATH="$pnpm_bin:$node_bin:\${PATH}"
 fi
 EOF
 }
