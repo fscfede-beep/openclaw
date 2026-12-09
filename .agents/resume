@@ -3,6 +3,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 node_bin="$HOME/.local/share/openclaw-orb/node/current/bin"
+pnpm_bin="$HOME/.local/share/openclaw-orb/pnpm/bin"
 
 cd "$repo_root"
 
@@ -11,10 +12,11 @@ if [[ ! -x "$node_bin/node" ]]; then
   exit 1
 fi
 
-export PATH="$node_bin:$PATH"
+export PATH="$pnpm_bin:$node_bin:$PATH"
 
-if [[ ! -x "$node_bin/pnpm" ]]; then
-  "$node_bin/corepack" enable --install-directory "$node_bin"
+if [[ ! -x "$pnpm_bin/pnpm" ]]; then
+  mkdir -p "$pnpm_bin"
+  "$node_bin/corepack" enable --install-directory "$pnpm_bin" pnpm
 fi
 
 node --input-type=module -e '
